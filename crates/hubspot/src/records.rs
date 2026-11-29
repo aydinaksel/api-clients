@@ -5,7 +5,7 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use tracing::{Level, event};
 
-use crate::client::HubSpot;
+use crate::client::{API_VERSION, HubSpot};
 use crate::error::Error;
 
 const MAXIMUM_PAGE_SIZE: &str = "100";
@@ -158,7 +158,7 @@ impl HubSpot {
         object_type: ObjectType,
         property_names: &[&str],
     ) -> Result<Vec<Record>, Error> {
-        let path = format!("crm/v3/objects/{object_type}");
+        let path = format!("crm/objects/{API_VERSION}/{object_type}");
         let properties = property_names.join(",");
         let mut records = Vec::new();
         let mut after: Option<String> = None;
@@ -195,7 +195,7 @@ impl HubSpot {
         id_property: &str,
         upserts: &[RecordUpsert],
     ) -> Result<UpsertOutcome, Error> {
-        let path = format!("crm/v3/objects/{object_type}/batch/upsert");
+        let path = format!("crm/objects/{API_VERSION}/{object_type}/batch/upsert");
         let mut outcome = UpsertOutcome::default();
         for chunk in upserts.chunks(MAXIMUM_BATCH_SIZE) {
             let inputs = chunk

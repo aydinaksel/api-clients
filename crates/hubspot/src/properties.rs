@@ -1,7 +1,7 @@
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 
-use crate::client::HubSpot;
+use crate::client::{API_VERSION, HubSpot};
 use crate::error::Error;
 use crate::records::ObjectType;
 
@@ -79,7 +79,7 @@ impl HubSpot {
     ) -> Result<Option<Property>, Error> {
         let request = self.request(
             Method::GET,
-            &format!("crm/v3/properties/{object_type}/{name}"),
+            &format!("crm/properties/{API_VERSION}/{object_type}/{name}"),
         )?;
         self.send_optional(request).await
     }
@@ -98,7 +98,10 @@ impl HubSpot {
             options: &property.options,
         };
         let request = self
-            .request(Method::POST, &format!("crm/v3/properties/{object_type}"))?
+            .request(
+                Method::POST,
+                &format!("crm/properties/{API_VERSION}/{object_type}"),
+            )?
             .json(&body);
         self.send(request).await
     }
@@ -112,7 +115,7 @@ impl HubSpot {
         let request = self
             .request(
                 Method::PATCH,
-                &format!("crm/v3/properties/{object_type}/{name}"),
+                &format!("crm/properties/{API_VERSION}/{object_type}/{name}"),
             )?
             .json(&UpdateOptionsRequest { options });
         self.send(request).await

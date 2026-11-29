@@ -4,9 +4,9 @@ use wiremock::matchers::{body_json, header, method, path, query_param, query_par
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const ACCESS_TOKEN: &str = "pat-test";
-const COMPANIES_PATH: &str = "/crm/v3/objects/companies";
-const UPSERT_PATH: &str = "/crm/v3/objects/companies/batch/upsert";
-const PRICE_LIST_PATH: &str = "/crm/v3/properties/companies/price_list";
+const COMPANIES_PATH: &str = "/crm/objects/2026-09/companies";
+const UPSERT_PATH: &str = "/crm/objects/2026-09/companies/batch/upsert";
+const PRICE_LIST_PATH: &str = "/crm/properties/2026-09/companies/price_list";
 
 fn client(server: &MockServer) -> Result<HubSpot, hubspot::Error> {
     HubSpot::with_api_url(&server.uri(), ACCESS_TOKEN)
@@ -239,7 +239,7 @@ async fn creates_a_dropdown_and_replaces_its_options() {
         { "label": "Trade", "value": "2", "displayOrder": 1, "hidden": false }
     ]);
     Mock::given(method("POST"))
-        .and(path("/crm/v3/properties/companies"))
+        .and(path("/crm/properties/2026-09/companies"))
         .and(body_json(json!({
             "name": "price_list",
             "label": "Price List",

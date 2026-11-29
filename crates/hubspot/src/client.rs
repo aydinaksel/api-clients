@@ -11,6 +11,8 @@ use tracing::{Level, event};
 
 use crate::error::{Error, ErrorKind};
 
+pub const API_VERSION: &str = "2026-09";
+
 const DEFAULT_API_URL: &str = "https://api.hubapi.com/";
 const MAXIMUM_RATE_LIMIT_RETRIES: u32 = 3;
 const DEFAULT_RATE_LIMIT_WAIT: Duration = Duration::from_secs(10);
