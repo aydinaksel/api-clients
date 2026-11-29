@@ -281,7 +281,11 @@ async fn creates_a_dropdown_and_replaces_its_options() {
         .await
         .unwrap();
     let updated = hubspot
-        .replace_property_options(ObjectType::Companies, "price_list", std::slice::from_ref(&trade))
+        .replace_property_options(
+            ObjectType::Companies,
+            "price_list",
+            std::slice::from_ref(&trade),
+        )
         .await
         .unwrap();
 

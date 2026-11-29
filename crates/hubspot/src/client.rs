@@ -1,8 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use http_transport::ReceivedResponse;
 use reqwest::header::RETRY_AFTER;
-use reqwest::{Method, RequestBuilder, Response, StatusCode, Url};
+use reqwest::{Method, RequestBuilder, StatusCode, Url};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -14,6 +15,7 @@ const DEFAULT_API_URL: &str = "https://api.hubapi.com/";
 const MAXIMUM_RATE_LIMIT_RETRIES: u32 = 3;
 const DEFAULT_RATE_LIMIT_WAIT: Duration = Duration::from_secs(10);
 const MAXIMUM_RATE_LIMIT_WAIT: Duration = Duration::from_secs(60);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
 pub struct HubSpot {
@@ -52,7 +54,7 @@ impl HubSpot {
         }
         Ok(Self {
             inner: Arc::new(Inner {
-                http: reqwest::Client::new(),
+                http: http_transport::client(REQUEST_TIMEOUT)?,
                 api_url,
                 access_token: SecretString::from(access_token.into()),
             }),
@@ -77,35 +79,30 @@ impl HubSpot {
         &self,
         request: RequestBuilder,
     ) -> Result<T, Error> {
-        let response = self.send_raw(request).await?;
-        let body = response.bytes().await?;
-        Ok(serde_json::from_slice(&body)?)
+        let response = self.send_received(request).await?;
+        Ok(serde_json::from_slice(&response.body)?)
     }
 
-    pub(crate) async fn send_raw(&self, request: RequestBuilder) -> Result<Response, Error> {
+    async fn send_received(&self, request: RequestBuilder) -> Result<ReceivedResponse, Error> {
         let mut retries: u32 = 0;
         loop {
             let Some(attempt) = request.try_clone() else {
-                return successful(request.send().await?).await;
+                return successful(http_transport::receive(request).await?);
             };
-            let response = attempt.send().await?;
-            let status = response.status();
-            if status.is_success() {
-                return Ok(response);
+            let response = http_transport::receive(attempt).await?;
+            let rate_limited = response.status == StatusCode::TOO_MANY_REQUESTS;
+            if !rate_limited || retries >= MAXIMUM_RATE_LIMIT_RETRIES {
+                return successful(response);
             }
-            if status == StatusCode::TOO_MANY_REQUESTS && retries < MAXIMUM_RATE_LIMIT_RETRIES {
-                let wait = retry_after(&response);
-                event!(
-                    name: "hubspot.request.rate_limited",
-                    Level::DEBUG,
-                    retry.wait_milliseconds = wait.as_millis(),
-                    "HubSpot rate limited the request, retrying in {{retry.wait_milliseconds}} ms",
-                );
-                tokio::time::sleep(wait).await;
-                retries = retries.saturating_add(1);
-                continue;
-            }
-            return Err(status_error(response).await);
+            let wait = retry_after(&response);
+            event!(
+                name: "hubspot.request.rate_limited",
+                Level::DEBUG,
+                retry.wait_milliseconds = wait.as_millis(),
+                "HubSpot rate limited the request, retrying in {{retry.wait_milliseconds}} ms",
+            );
+            tokio::time::sleep(wait).await;
+            retries = retries.saturating_add(1);
         }
     }
 
@@ -121,16 +118,16 @@ impl HubSpot {
     }
 }
 
-async fn successful(response: Response) -> Result<Response, Error> {
-    if response.status().is_success() {
+fn successful(response: ReceivedResponse) -> Result<ReceivedResponse, Error> {
+    if response.status.is_success() {
         return Ok(response);
     }
-    Err(status_error(response).await)
+    Err(status_error(&response))
 }
 
-fn retry_after(response: &Response) -> Duration {
+fn retry_after(response: &ReceivedResponse) -> Duration {
     response
-        .headers()
+        .headers
         .get(RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<u64>().ok())
@@ -138,19 +135,14 @@ fn retry_after(response: &Response) -> Duration {
         .min(MAXIMUM_RATE_LIMIT_WAIT)
 }
 
-async fn status_error(response: Response) -> Error {
-    let status = response.status().as_u16();
-    let body = match response.bytes().await {
-        Ok(body) => body,
-        Err(error) => return Error::from(error),
-    };
-    let parsed = serde_json::from_slice::<ErrorBody>(&body).ok();
+fn status_error(response: &ReceivedResponse) -> Error {
+    let parsed = serde_json::from_slice::<ErrorBody>(&response.body).ok();
     let category = parsed.as_ref().and_then(|error| error.category.clone());
     let message = parsed
         .and_then(|error| error.message)
-        .unwrap_or_else(|| String::from_utf8_lossy(&body).into_owned());
+        .unwrap_or_else(|| String::from_utf8_lossy(&response.body).into_owned());
     Error::new(ErrorKind::Status {
-        status,
+        status: response.status.as_u16(),
         category,
         message,
     })

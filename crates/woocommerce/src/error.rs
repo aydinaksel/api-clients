@@ -57,6 +57,10 @@ impl Error {
         self.status() == Some(404)
     }
 
+    pub fn is_timeout(&self) -> bool {
+        matches!(&self.kind, ErrorKind::Transport(error) if error.is_timeout())
+    }
+
     pub fn is_transport(&self) -> bool {
         matches!(self.kind, ErrorKind::Transport(_))
     }

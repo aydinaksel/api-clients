@@ -4,8 +4,8 @@ use serde_json::json;
 use wiremock::matchers::{basic_auth, body_json, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 use woocommerce::{
-    Credentials, Decimal, ProductId, ProductKind, ProductStatus, ProductUpdate, StockStatus,
-    WooCommerce,
+    Credentials, Decimal, NaiveDateTime, ProductId, ProductKind, ProductStatus, ProductUpdate,
+    StockStatus, WooCommerce,
 };
 
 const CONSUMER_KEY: &str = "ck_test";
@@ -210,4 +210,61 @@ fn rejects_a_store_url_that_is_not_a_url() {
     let error =
         WooCommerce::new("not a url", Credentials::new(CONSUMER_KEY, CONSUMER_SECRET)).unwrap_err();
     assert!(error.to_string().contains("not a url"));
+}
+
+#[tokio::test]
+async fn asks_only_for_products_modified_after_a_gmt_time() {
+    let server = MockServer::start().await;
+    let mut changed = product_json(5, "D-5", "10");
+    changed["date_modified_gmt"] = json!("2026-11-17T19:51:07");
+    Mock::given(method("GET"))
+        .and(path(PRODUCTS_PATH))
+        .and(query_param("modified_after", "2026-11-01T00:00:00"))
+        .and(query_param("dates_are_gmt", "true"))
+        .respond_with(page_response(json!([changed]), 1))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let modified_after =
+        NaiveDateTime::parse_from_str("2026-11-01 00:00:00", "%Y-%m-%d %H:%M:%S").unwrap();
+    let products = client(&server)
+        .unwrap()
+        .products_modified_after(modified_after)
+        .await
+        .unwrap();
+
+    assert_eq!(products.len(), 1);
+    assert_eq!(
+        products[0].date_modified_gmt,
+        Some(NaiveDateTime::parse_from_str("2026-11-17 19:51:07", "%Y-%m-%d %H:%M:%S").unwrap())
+    );
+}
+
+#[tokio::test]
+async fn a_product_that_shifts_onto_the_next_page_is_returned_once() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(PRODUCTS_PATH))
+        .and(query_param("page", "1"))
+        .respond_with(page_response(
+            json!([product_json(1, "E-1", "1"), product_json(2, "E-2", "2")]),
+            2,
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(PRODUCTS_PATH))
+        .and(query_param("page", "2"))
+        .respond_with(page_response(
+            json!([product_json(2, "E-2", "2"), product_json(3, "E-3", "3")]),
+            2,
+        ))
+        .mount(&server)
+        .await;
+
+    let products = client(&server).unwrap().products().await.unwrap();
+
+    let ids: Vec<u64> = products.iter().map(|product| product.id.get()).collect();
+    assert_eq!(ids, [1, 2, 3]);
 }

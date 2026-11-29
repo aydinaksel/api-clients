@@ -1,9 +1,13 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
-use reqwest::{RequestBuilder, Response, Url};
+use chrono::NaiveDateTime;
+use http_transport::ReceivedResponse;
+
+use reqwest::{RequestBuilder, Url};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use tracing::{Level, event};
 
 use crate::error::{Error, ErrorKind};
@@ -17,7 +21,9 @@ const PRODUCTS_BATCH_PATH: &str = "products/batch";
 const TOTAL_PAGES_HEADER: &str = "x-wp-totalpages";
 const MAXIMUM_PAGE_SIZE: &str = "100";
 const MAXIMUM_BATCH_SIZE: usize = 100;
-const PRODUCT_FIELDS: &str = "id,name,sku,type,status,manage_stock,stock_quantity,stock_status,price,regular_price,sale_price,meta_data";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const PRODUCT_FIELDS: &str = "id,name,sku,type,status,manage_stock,stock_quantity,stock_status,price,regular_price,sale_price,date_modified_gmt,meta_data";
+const WOOCOMMERCE_DATE_FORMAT: &str = "%Y-%m-%dT%H:%M:%S";
 
 #[derive(Debug, Clone)]
 pub struct Credentials {
@@ -95,7 +101,7 @@ impl WooCommerce {
         let api_url = store_root.join(API_PATH).map_err(|error| invalid(&error))?;
         Ok(Self {
             inner: Arc::new(Inner {
-                http: reqwest::Client::new(),
+                http: http_transport::client(REQUEST_TIMEOUT)?,
                 api_url,
                 credentials,
             }),
@@ -103,17 +109,63 @@ impl WooCommerce {
     }
 
     pub async fn products_page(&self, page_number: u32) -> Result<ProductPage, Error> {
+        self.page(page_number, None).await
+    }
+
+    pub async fn products(&self) -> Result<Vec<Product>, Error> {
+        self.all_pages(None).await
+    }
+
+    pub async fn products_modified_after(
+        &self,
+        modified_after: NaiveDateTime,
+    ) -> Result<Vec<Product>, Error> {
+        self.all_pages(Some(modified_after)).await
+    }
+
+    async fn all_pages(
+        &self,
+        modified_after: Option<NaiveDateTime>,
+    ) -> Result<Vec<Product>, Error> {
+        let mut products_by_id = BTreeMap::new();
+        let mut page_number: u32 = 1;
+        loop {
+            let page = self.page(page_number, modified_after).await?;
+            products_by_id.extend(
+                page.products
+                    .into_iter()
+                    .map(|product| (product.id, product)),
+            );
+            if page_number >= page.total_pages {
+                return Ok(products_by_id.into_values().collect());
+            }
+            page_number = page_number.saturating_add(1);
+        }
+    }
+
+    async fn page(
+        &self,
+        page_number: u32,
+        modified_after: Option<NaiveDateTime>,
+    ) -> Result<ProductPage, Error> {
         let page_number_text = page_number.to_string();
-        let request = self.get(PRODUCTS_PATH)?.query(&[
+        let mut request = self.get(PRODUCTS_PATH)?.query(&[
             ("per_page", MAXIMUM_PAGE_SIZE),
             ("page", page_number_text.as_str()),
             ("orderby", "id"),
             ("order", "asc"),
             ("_fields", PRODUCT_FIELDS),
         ]);
+        if let Some(modified_after) = modified_after {
+            let modified_after_text = modified_after.format(WOOCOMMERCE_DATE_FORMAT).to_string();
+            request = request.query(&[
+                ("modified_after", modified_after_text.as_str()),
+                ("dates_are_gmt", "true"),
+            ]);
+        }
         let response = send(request).await?;
         let total_pages = total_pages(&response)?;
-        let products = decode(response).await?;
+        let products = serde_json::from_slice(&response.body)?;
         event!(
             name: "woocommerce.products.page",
             Level::DEBUG,
@@ -127,26 +179,13 @@ impl WooCommerce {
         })
     }
 
-    pub async fn products(&self) -> Result<Vec<Product>, Error> {
-        let mut products = Vec::new();
-        let mut page_number: u32 = 1;
-        loop {
-            let page = self.products_page(page_number).await?;
-            products.extend(page.products);
-            if page_number >= page.total_pages {
-                return Ok(products);
-            }
-            page_number = page_number.saturating_add(1);
-        }
-    }
-
     pub async fn update_products(&self, updates: &[ProductUpdate]) -> Result<BatchOutcome, Error> {
         let mut outcome = BatchOutcome::default();
         for chunk in updates.chunks(MAXIMUM_BATCH_SIZE) {
             let request = self
                 .post(PRODUCTS_BATCH_PATH)?
                 .json(&BatchRequest { update: chunk });
-            let response: BatchResponse = decode(send(request).await?).await?;
+            let response: BatchResponse = serde_json::from_slice(&send(request).await?.body)?;
             for item in response.update {
                 match item {
                     BatchItem::Updated(product) => outcome.updated.push(*product),
@@ -194,13 +233,13 @@ impl WooCommerce {
     }
 }
 
-async fn send(request: RequestBuilder) -> Result<Response, Error> {
-    let response = request.send().await?;
-    let status = response.status();
+async fn send(request: RequestBuilder) -> Result<ReceivedResponse, Error> {
+    let response = http_transport::receive(request).await?;
+    let status = response.status;
     if status.is_success() {
         return Ok(response);
     }
-    let body = response.bytes().await?;
+    let body = response.body;
     let parsed = serde_json::from_slice::<ErrorBody>(&body).ok();
     let code = parsed.as_ref().and_then(|error| error.code.clone());
     let message = parsed
@@ -213,13 +252,8 @@ async fn send(request: RequestBuilder) -> Result<Response, Error> {
     }))
 }
 
-async fn decode<T: DeserializeOwned>(response: Response) -> Result<T, Error> {
-    let body = response.bytes().await?;
-    Ok(serde_json::from_slice(&body)?)
-}
-
-fn total_pages(response: &Response) -> Result<u32, Error> {
-    let Some(header) = response.headers().get(TOTAL_PAGES_HEADER) else {
+fn total_pages(response: &ReceivedResponse) -> Result<u32, Error> {
+    let Some(header) = response.headers.get(TOTAL_PAGES_HEADER) else {
         return Ok(1);
     };
     let text = String::from_utf8_lossy(header.as_bytes());

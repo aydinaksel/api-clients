@@ -1,5 +1,6 @@
 use std::fmt::{self, Display, Formatter};
 
+use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
@@ -85,6 +86,8 @@ pub struct Product {
     pub regular_price: Option<Decimal>,
     #[serde(deserialize_with = "price::deserialize_optional")]
     pub sale_price: Option<Decimal>,
+    #[serde(default)]
+    pub date_modified_gmt: Option<NaiveDateTime>,
     #[serde(default)]
     pub meta_data: Vec<MetaData>,
 }

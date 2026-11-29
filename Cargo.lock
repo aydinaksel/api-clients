@@ -152,6 +152,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "chrono"
+version = "0.4.45"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
+dependencies = [
+ "num-traits",
+ "serde",
+]
+
+[[package]]
 name = "cmake"
 version = "0.1.58"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -548,6 +558,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "http-transport"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "tokio",
+ "tracing",
+ "wiremock",
+]
+
+[[package]]
 name = "httparse"
 version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -563,6 +583,7 @@ checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 name = "hubspot"
 version = "0.1.0"
 dependencies = [
+ "http-transport",
  "reqwest",
  "secrecy",
  "serde",
@@ -1469,6 +1490,7 @@ name = "shopify"
 version = "0.1.0"
 dependencies = [
  "graphql_client",
+ "http-transport",
  "reqwest",
  "rust_decimal",
  "secrecy",
@@ -2148,6 +2170,8 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 name = "woocommerce"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "http-transport",
  "reqwest",
  "rust_decimal",
  "secrecy",

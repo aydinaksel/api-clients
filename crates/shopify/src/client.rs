@@ -22,6 +22,7 @@ const MAXIMUM_THROTTLE_RETRIES: u32 = 5;
 const MINIMUM_THROTTLE_WAIT: Duration = Duration::from_secs(1);
 const MAXIMUM_THROTTLE_WAIT: Duration = Duration::from_secs(60);
 const MAXIMUM_ERROR_BODY_CHARACTERS: usize = 500;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const COST_EXTENSION: &str = "cost";
 const CODE_EXTENSION: &str = "code";
 
@@ -130,7 +131,7 @@ impl Shopify {
             .map_err(|error| invalid(&error))?;
         Ok(Self {
             inner: Arc::new(Inner {
-                http: reqwest::Client::new(),
+                http: http_transport::client(REQUEST_TIMEOUT)?,
                 graphql_url,
                 access_token_url,
                 credentials,
@@ -148,15 +149,14 @@ impl Shopify {
         let mut token_refreshed = false;
         loop {
             let token = self.access_token().await?;
-            let response = self
+            let request = self
                 .inner
                 .http
                 .post(self.inner.graphql_url.clone())
                 .header(ACCESS_TOKEN_HEADER, token.expose_secret())
-                .json(&body)
-                .send()
-                .await?;
-            let status = response.status();
+                .json(&body);
+            let response = http_transport::receive(request).await?;
+            let status = response.status;
             if status == StatusCode::UNAUTHORIZED
                 && self.inner.credentials.is_exchanged()
                 && !token_refreshed
@@ -165,11 +165,11 @@ impl Shopify {
                 token_refreshed = true;
                 continue;
             }
-            let bytes = response.bytes().await?;
             if !status.is_success() {
-                return Err(status_error(status, &bytes));
+                return Err(status_error(status, &response.body));
             }
-            let parsed: graphql_client::Response<Q::ResponseData> = serde_json::from_slice(&bytes)?;
+            let parsed: graphql_client::Response<Q::ResponseData> =
+                serde_json::from_slice(&response.body)?;
             match outcome(parsed) {
                 Outcome::Data(data) => return Ok(data),
                 Outcome::Throttled(wait) if throttle_retries < MAXIMUM_THROTTLE_RETRIES => {
@@ -228,7 +228,7 @@ impl Shopify {
         client_secret: &SecretString,
     ) -> Result<CachedToken, Error> {
         let requested_at = Instant::now();
-        let response = self
+        let request = self
             .inner
             .http
             .post(self.inner.access_token_url.clone())
@@ -236,15 +236,12 @@ impl Shopify {
                 ("grant_type", CLIENT_CREDENTIALS_GRANT),
                 ("client_id", client_id),
                 ("client_secret", client_secret.expose_secret()),
-            ])
-            .send()
-            .await?;
-        let status = response.status();
-        let bytes = response.bytes().await?;
-        if !status.is_success() {
-            return Err(status_error(status, &bytes));
+            ]);
+        let response = http_transport::receive(request).await?;
+        if !response.status.is_success() {
+            return Err(status_error(response.status, &response.body));
         }
-        let token: AccessTokenResponse = serde_json::from_slice(&bytes)?;
+        let token: AccessTokenResponse = serde_json::from_slice(&response.body)?;
         let lifetime = token
             .expires_in
             .map(Duration::from_secs)

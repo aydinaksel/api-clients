@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 graphql_client = { workspace = true }
+http-transport = { path = "../http-transport" }
 reqwest = { workspace = true }
 rust_decimal = { workspace = true }
 secrecy = { workspace = true }
