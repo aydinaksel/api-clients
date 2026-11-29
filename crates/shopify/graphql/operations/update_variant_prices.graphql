@@ -1,0 +1,9 @@
+mutation UpdateVariantPrices($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
+  productVariantsBulkUpdate(productId: $productId, variants: $variants) {
+    userErrors {
+      code
+      field
+      message
+    }
+  }
+}

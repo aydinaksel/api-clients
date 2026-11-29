@@ -1,0 +1,13 @@
+query Locations($after: String) {
+  locations(first: 250, after: $after, includeInactive: true) {
+    nodes {
+      id
+      name
+      isActive
+    }
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+  }
+}

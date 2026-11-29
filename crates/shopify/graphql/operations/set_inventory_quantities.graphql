@@ -1,0 +1,9 @@
+mutation SetInventoryQuantities($input: InventorySetQuantitiesInput!, $idempotencyKey: String!) {
+  inventorySetQuantities(input: $input) @idempotent(key: $idempotencyKey) {
+    userErrors {
+      code
+      field
+      message
+    }
+  }
+}

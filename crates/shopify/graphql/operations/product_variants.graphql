@@ -1,0 +1,23 @@
+query ProductVariants($after: String) {
+  productVariants(first: 250, after: $after) {
+    nodes {
+      id
+      title
+      sku
+      price
+      product {
+        id
+        title
+        status
+      }
+      inventoryItem {
+        id
+        tracked
+      }
+    }
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+  }
+}

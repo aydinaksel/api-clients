@@ -4,6 +4,19 @@ version = "0.1.0"
 edition.workspace = true
 
 [dependencies]
+graphql_client = { workspace = true }
+reqwest = { workspace = true }
+rust_decimal = { workspace = true }
+secrecy = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+wiremock = { workspace = true }
 
 [lints]
 workspace = true
