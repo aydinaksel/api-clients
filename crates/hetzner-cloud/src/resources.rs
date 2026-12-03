@@ -80,7 +80,6 @@ pub enum Attachment {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct Firewall {
     pub id: FirewallId,
     pub name: String,
@@ -90,7 +89,6 @@ pub struct Firewall {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct Server {
     pub id: ServerId,
     pub name: String,
