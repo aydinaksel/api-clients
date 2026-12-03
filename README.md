@@ -7,3 +7,4 @@ that depends on them, such as proteus.
 - `crates/woocommerce`: WooCommerce REST API
 - `crates/shopify`: Shopify Admin GraphQL API
 - `crates/hubspot`: HubSpot CRM API
+- `crates/hetzner-cloud`: Hetzner Cloud API, firewalls and servers
