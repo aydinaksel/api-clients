@@ -1,5 +1,5 @@
 use std::fmt::{self, Display, Formatter};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
 const IPV4_BITS: u8 = 32;
@@ -52,6 +52,15 @@ pub struct IpNetwork {
 }
 
 impl IpNetwork {
+    pub const ANY_IPV4: Self = Self {
+        address: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        prefix_length: 0,
+    };
+    pub const ANY_IPV6: Self = Self {
+        address: IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+        prefix_length: 0,
+    };
+
     pub fn address(self) -> IpAddr {
         self.address
     }

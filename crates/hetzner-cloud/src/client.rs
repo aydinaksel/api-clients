@@ -1,21 +1,29 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use http_transport::ReceivedResponse;
 use reqwest::{RequestBuilder, Url};
 use secrecy::{ExposeSecret, SecretString};
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use tracing::{Level, event};
 
 use crate::error::{Error, ErrorKind};
-use crate::resources::{Firewall, FirewallBody, Server, ServerBody};
+use crate::resources::{
+    ActionBody, ActionStatus, Attachment, Firewall, FirewallBody, FirewallId, ResourceTarget,
+    Server, ServerBody, ServerId,
+};
+use crate::rule::Rule;
 
 const DEFAULT_API_URL: &str = "https://api.hetzner.cloud/v1/";
 const FIREWALLS_PATH: &str = "firewalls";
 const SERVERS_PATH: &str = "servers";
+const ACTIONS_PATH: &str = "actions";
 const MAXIMUM_PAGE_SIZE: &str = "50";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const ACTION_POLL_INTERVAL: Duration = Duration::from_secs(1);
+const ACTION_POLL_ATTEMPTS: u32 = 120;
 
 #[derive(Debug, Clone)]
 pub struct HetznerCloud {
@@ -60,6 +68,68 @@ struct FirewallPage {
 struct ServerPage {
     servers: Vec<ServerBody>,
     meta: Option<Meta>,
+}
+
+#[derive(Serialize)]
+struct CreateFirewallRequest<'request> {
+    name: &'request str,
+    labels: &'request BTreeMap<String, String>,
+    rules: &'request [Rule],
+    apply_to: Vec<ResourceTarget>,
+}
+
+#[derive(Deserialize)]
+struct CreateFirewallResponse {
+    firewall: FirewallBody,
+    #[serde(default)]
+    actions: Vec<ActionBody>,
+}
+
+#[derive(Serialize)]
+struct UpdateLabelsRequest<'request> {
+    labels: &'request BTreeMap<String, String>,
+}
+
+#[derive(Serialize)]
+struct SetRulesRequest<'request> {
+    rules: &'request [Rule],
+}
+
+#[derive(Serialize)]
+struct ApplyToResourcesRequest {
+    apply_to: Vec<ResourceTarget>,
+}
+
+#[derive(Serialize)]
+struct RemoveFromResourcesRequest {
+    remove_from: Vec<ResourceTarget>,
+}
+
+#[derive(Deserialize)]
+struct ActionsResponse {
+    actions: Vec<ActionBody>,
+}
+
+#[derive(Deserialize)]
+struct ActionResponse {
+    action: ActionBody,
+}
+
+fn firewall_path(id: FirewallId) -> String {
+    format!("{FIREWALLS_PATH}/{id}")
+}
+
+fn firewall_action_path(id: FirewallId, action: &str) -> String {
+    format!("{FIREWALLS_PATH}/{id}/actions/{action}")
+}
+
+fn failure(action: ActionBody) -> Error {
+    Error::new(ErrorKind::ActionFailed {
+        command: action.command,
+        reason: action
+            .error
+            .map(|error| format!("{}: {}", error.code, error.message)),
+    })
 }
 
 fn next_page(meta: Option<Meta>) -> Option<u32> {
@@ -127,6 +197,173 @@ impl HetznerCloud {
             }
         }
         Ok(servers)
+    }
+
+    pub async fn create_firewall(
+        &self,
+        name: &str,
+        labels: &BTreeMap<String, String>,
+        rules: &[Rule],
+        servers: &[ServerId],
+    ) -> Result<Firewall, Error> {
+        let body = CreateFirewallRequest {
+            name,
+            labels,
+            rules,
+            apply_to: servers
+                .iter()
+                .copied()
+                .map(ResourceTarget::server)
+                .collect(),
+        };
+        let response: CreateFirewallResponse = self
+            .send_json(reqwest::Method::POST, FIREWALLS_PATH, &body)
+            .await?;
+        self.wait_for_actions(response.actions).await?;
+        let firewall = response.firewall.into_firewall()?;
+        event!(
+            name: "hetzner_cloud.firewall.created",
+            Level::DEBUG,
+            firewall.id = firewall.id.get(),
+            firewall.name = firewall.name.as_str(),
+            "created Hetzner Cloud firewall {{firewall.name}} ({{firewall.id}})",
+        );
+        Ok(firewall)
+    }
+
+    pub async fn set_firewall_labels(
+        &self,
+        firewall: FirewallId,
+        labels: &BTreeMap<String, String>,
+    ) -> Result<(), Error> {
+        let request = self
+            .request(reqwest::Method::PUT, &firewall_path(firewall))?
+            .json(&UpdateLabelsRequest { labels });
+        send(request).await?;
+        event!(
+            name: "hetzner_cloud.firewall.labelled",
+            Level::DEBUG,
+            firewall.id = firewall.get(),
+            "relabelled Hetzner Cloud firewall {{firewall.id}}",
+        );
+        Ok(())
+    }
+
+    pub async fn set_firewall_rules(
+        &self,
+        firewall: FirewallId,
+        rules: &[Rule],
+    ) -> Result<(), Error> {
+        self.firewall_action(firewall, "set_rules", &SetRulesRequest { rules })
+            .await
+    }
+
+    pub async fn apply_firewall_to_servers(
+        &self,
+        firewall: FirewallId,
+        servers: &[ServerId],
+    ) -> Result<(), Error> {
+        let body = ApplyToResourcesRequest {
+            apply_to: servers
+                .iter()
+                .copied()
+                .map(ResourceTarget::server)
+                .collect(),
+        };
+        self.firewall_action(firewall, "apply_to_resources", &body)
+            .await
+    }
+
+    pub async fn remove_firewall_from(
+        &self,
+        firewall: FirewallId,
+        attachments: &[Attachment],
+    ) -> Result<(), Error> {
+        let body = RemoveFromResourcesRequest {
+            remove_from: attachments.iter().map(ResourceTarget::from).collect(),
+        };
+        self.firewall_action(firewall, "remove_from_resources", &body)
+            .await
+    }
+
+    pub async fn delete_firewall(&self, firewall: FirewallId) -> Result<(), Error> {
+        send(self.request(reqwest::Method::DELETE, &firewall_path(firewall))?).await?;
+        event!(
+            name: "hetzner_cloud.firewall.deleted",
+            Level::DEBUG,
+            firewall.id = firewall.get(),
+            "deleted Hetzner Cloud firewall {{firewall.id}}",
+        );
+        Ok(())
+    }
+
+    async fn firewall_action<B: Serialize>(
+        &self,
+        firewall: FirewallId,
+        action: &str,
+        body: &B,
+    ) -> Result<(), Error> {
+        let response: ActionsResponse = self
+            .send_json(
+                reqwest::Method::POST,
+                &firewall_action_path(firewall, action),
+                body,
+            )
+            .await?;
+        self.wait_for_actions(response.actions).await?;
+        event!(
+            name: "hetzner_cloud.firewall.action.success",
+            Level::DEBUG,
+            firewall.id = firewall.get(),
+            action.name = action,
+            "ran {{action.name}} on Hetzner Cloud firewall {{firewall.id}}",
+        );
+        Ok(())
+    }
+
+    async fn wait_for_actions(&self, actions: Vec<ActionBody>) -> Result<(), Error> {
+        for action in actions {
+            self.wait_for_action(action).await?;
+        }
+        Ok(())
+    }
+
+    async fn wait_for_action(&self, mut action: ActionBody) -> Result<(), Error> {
+        for _ in 0..ACTION_POLL_ATTEMPTS {
+            match action.status {
+                ActionStatus::Success => return Ok(()),
+                ActionStatus::Error => return Err(failure(action)),
+                ActionStatus::Running => {}
+            }
+            event!(
+                name: "hetzner_cloud.action.waiting",
+                Level::DEBUG,
+                action.id = action.id.get(),
+                action.command = action.command.as_str(),
+                "waiting for Hetzner Cloud action {{action.command}} ({{action.id}})",
+            );
+            tokio::time::sleep(ACTION_POLL_INTERVAL).await;
+            let request = self.request(
+                reqwest::Method::GET,
+                &format!("{ACTIONS_PATH}/{}", action.id),
+            )?;
+            let response = send(request).await?;
+            action = serde_json::from_slice::<ActionResponse>(&response.body)?.action;
+        }
+        Err(Error::new(ErrorKind::ActionTimedOut {
+            command: action.command,
+            id: action.id,
+        }))
+    }
+
+    async fn send_json<B: Serialize, T: DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: &B,
+    ) -> Result<T, Error> {
+        let response = send(self.request(method, path)?.json(body)).await?;
+        Ok(serde_json::from_slice(&response.body)?)
     }
 
     async fn get_page<T: DeserializeOwned>(

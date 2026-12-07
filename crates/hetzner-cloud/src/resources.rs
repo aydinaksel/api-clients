@@ -4,7 +4,8 @@ use std::net::Ipv4Addr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::network::{IpNetwork, PortRange};
+use crate::network::IpNetwork;
+use crate::rule::Rule;
 
 macro_rules! resource_id {
     ($name:ident) => {
@@ -15,11 +16,11 @@ macro_rules! resource_id {
         pub struct $name(u64);
 
         impl $name {
-            pub fn new(id: u64) -> Self {
+            pub const fn new(id: u64) -> Self {
                 Self(id)
             }
 
-            pub fn get(self) -> u64 {
+            pub const fn get(self) -> u64 {
                 self.0
             }
         }
@@ -34,41 +35,7 @@ macro_rules! resource_id {
 
 resource_id!(FirewallId);
 resource_id!(ServerId);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Direction {
-    In,
-    Out,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Protocol {
-    Tcp,
-    Udp,
-    Icmp,
-    Esp,
-    Gre,
-}
-
-impl Protocol {
-    pub fn has_ports(self) -> bool {
-        matches!(self, Self::Tcp | Self::Udp)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct Rule {
-    pub direction: Direction,
-    pub protocol: Protocol,
-    pub port: Option<PortRange>,
-    #[serde(rename = "source_ips", default)]
-    pub source_networks: Vec<IpNetwork>,
-    #[serde(rename = "destination_ips", default)]
-    pub destination_networks: Vec<IpNetwork>,
-    pub description: Option<String>,
-}
+resource_id!(ActionId);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Attachment {
@@ -218,4 +185,64 @@ impl From<ServerBody> for Server {
             public_ipv6: body.public_net.ipv6.map(|ipv6| ipv6.ip),
         }
     }
+}
+
+#[derive(Serialize)]
+pub(crate) struct ServerTarget {
+    id: ServerId,
+}
+
+#[derive(Serialize)]
+pub(crate) struct LabelSelectorTarget {
+    selector: String,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum ResourceTarget {
+    Server { server: ServerTarget },
+    LabelSelector { label_selector: LabelSelectorTarget },
+}
+
+impl ResourceTarget {
+    pub(crate) fn server(id: ServerId) -> Self {
+        Self::Server {
+            server: ServerTarget { id },
+        }
+    }
+}
+
+impl From<&Attachment> for ResourceTarget {
+    fn from(attachment: &Attachment) -> Self {
+        match attachment {
+            Attachment::Server(id) => Self::server(*id),
+            Attachment::LabelSelector { selector, .. } => Self::LabelSelector {
+                label_selector: LabelSelectorTarget {
+                    selector: selector.clone(),
+                },
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ActionStatus {
+    Running,
+    Success,
+    Error,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ActionErrorBody {
+    pub(crate) code: String,
+    pub(crate) message: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ActionBody {
+    pub(crate) id: ActionId,
+    pub(crate) command: String,
+    pub(crate) status: ActionStatus,
+    pub(crate) error: Option<ActionErrorBody>,
 }

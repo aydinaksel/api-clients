@@ -1,7 +1,7 @@
 use std::backtrace::{Backtrace, BacktraceStatus};
 use std::fmt::{self, Display, Formatter};
 
-use crate::resources::UnknownAttachment;
+use crate::resources::{ActionId, UnknownAttachment};
 
 #[derive(Debug)]
 pub struct Error {
@@ -23,6 +23,14 @@ pub(crate) enum ErrorKind {
     },
     Decode(serde_json::Error),
     UnknownAttachment(UnknownAttachment),
+    ActionFailed {
+        command: String,
+        reason: Option<String>,
+    },
+    ActionTimedOut {
+        command: String,
+        id: ActionId,
+    },
 }
 
 impl Error {
@@ -84,6 +92,19 @@ impl Display for Error {
                 )?;
             }
             ErrorKind::UnknownAttachment(attachment) => write!(formatter, "{attachment}")?,
+            ErrorKind::ActionFailed { command, reason } => match reason {
+                Some(reason) => {
+                    write!(formatter, "Hetzner Cloud action {command} failed: {reason}")?
+                }
+                None => write!(
+                    formatter,
+                    "Hetzner Cloud action {command} failed without saying why"
+                )?,
+            },
+            ErrorKind::ActionTimedOut { command, id } => write!(
+                formatter,
+                "Hetzner Cloud action {command} ({id}) was still running when this client stopped waiting"
+            )?,
         }
         if self.backtrace.status() == BacktraceStatus::Captured {
             write!(formatter, "\n{}", self.backtrace)?;
